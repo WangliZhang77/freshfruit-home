@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Orders Admin · FreshFruit</title>
+    <link rel="stylesheet" href="/admin.css" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap" rel="stylesheet">
+</head>
+<body>
+<header class="topbar">
+    <div class="brand">
+        <img src="/logo-03S5E636P.png" alt="" class="logo">
+        <span>FreshFruit · Orders</span>
+    </div>
+
+    <div class="actions">
+        <button id="reloadBtn" class="btn">Refresh</button>
+        <button id="exportBtn" class="btn outline">Export CSV</button>
+        <button id="themeBtn" class="icon-btn" title="Toggle theme">🌙</button>
+    </div>
+</header>
+
+<main class="container">
+    <!-- Filters -->
+    <section class="toolbar">
+        <div class="toolbar-row">
+            <input id="q" type="search" placeholder="Search by order id / product / note…" />
+            <select id="sort">
+                <option value="date-desc">Newest first</option>
+                <option value="date-asc">Oldest first</option>
+                <option value="total-desc">Total high → low</option>
+                <option value="total-asc">Total low → high</option>
+            </select>
+            <select id="perPage">
+                <option value="10">10 / page</option>
+                <option value="20">20 / page</option>
+                <option value="50">50 / page</option>
+            </select>
+        </div>
+        <div class="toolbar-row">
+            <input id="from" type="date" />
+            <input id="to" type="date" />
+            <input id="user" type="text" placeholder="Filter by userId (optional)" />
+            <button id="applyBtn" class="btn">Apply</button>
+            <button id="clearBtn" class="btn subtle">Clear</button>
+        </div>
+    </section>
+
+    <!-- Summary -->
+    <section id="summary" class="summary">
+        <div class="card">
+            <div class="k">Orders</div><div class="v" id="sumCount">—</div>
+        </div>
+        <div class="card">
+            <div class="k">Revenue</div><div class="v" id="sumTotal">—</div>
+        </div>
+        <div class="card">
+            <div class="k">Avg. Order</div><div class="v" id="sumAvg">—</div>
+        </div>
+        <div class="card">
+            <div class="k">Discount</div><div class="v" id="sumDiscount">—</div>
+        </div>
+    </section>
+
+    <!-- Table -->
+    <section class="table-wrap">
+        <table class="table">
+            <thead>
+            <tr>
+                <th style="width: 140px">Order</th>
+                <th>Items</th>
+                <th style="width: 120px">Subtotal</th>
+                <th style="width: 140px">Coupon</th>
+                <th style="width: 110px">Discount</th>
+                <th style="width: 120px">Total</th>
+                <th style="width: 190px">Date</th>
+            </tr>
+            </thead>
+            <tbody id="tbody">
+            <!-- rows -->
+            </tbody>
+        </table>
+        <div id="empty" class="empty hidden">No data</div>
+    </section>
+
+    <!-- Pagination -->
+    <nav class="pager">
+        <button id="prev" class="btn subtle" disabled>Prev</button>
+        <div id="pageInfo">—</div>
+        <button id="next" class="btn subtle" disabled>Next</button>
+    </nav>
+</main>
+
+<footer class="footer">
+    <span>© 2025 FreshFruit</span>
+    <a href="/orders" target="_blank" rel="noopener">Raw JSON</a>
+</footer>
+
+<script>
+    const $ = (sel) => document.querySelector(sel);
+    const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+    const fmtNZD = (n) => 'NZ$ ' + Number(n || 0).toFixed(2);
+    const fmtDate = (iso) => new Date(iso).toLocaleString();
+
+    // State
+    let all = [];
+    let filtered = [];
+    let page = 1;
+
+    const state = {
+      perPage: Number(localStorage.getItem('perPage') || 10),
+      sort: localStorage.getItem('sort') || 'date-desc',
+      theme: localStorage.getItem('theme') || 'light',
+    };
+
+    // Init UI
+    (function initUI() {
+      $('#perPage').value = String(state.perPage);
+      $('#sort').value = state.sort;
+      document.documentElement.setAttribute('data-theme', state.theme);
+      $('#themeBtn').textContent = state.theme === 'light' ? '🌙' : '☀️';
+    })();
+
+    // Theme toggle
+    $('#themeBtn').onclick = () => {
+      state.theme = state.theme === 'light' ? 'dark' : 'light';
+      document.documentElement.setAttribute('data-theme', state.theme);
+      localStorage.setItem('theme', state.theme);
+      $('#themeBtn').textContent = state.theme === 'light' ? '🌙' : '☀️';
+    };
+
+    // Load orders
+    async function load() {
+      const userId = $('#user').value.trim();
+      const url = userId ? '/orders?userId=' + encodeURIComponent(userId) : '/orders';
+      const res = await fetch(url);
+      all = await res.json();
+      apply();
+    }
+
+    // Filter + sort + paginate
+    function apply() {
+      const q = $('#q').value.trim().toLowerCase();
+      const from = $('#from').value ? new Date($('#from').value) : null;
+      const to = $('#to').value ? new Date($('#to').value) : null;
+      const sort = $('#sort').value;
+
+      filtered = all.filter(o => {
+        // search
+        const hay =
+          (o.id || '') + ' ' +
+          (o.note || '') + ' ' +
+          (o.couponCode || '') + ' ' +
+          o.items.map(i => i.name).join(' ');
+        if (q && !hay.toLowerCase().includes(q)) return false;
+
+        // date range
+        const t = new Date(o.createdAt || o.date || Date.now());
+        if (from && t < new Date(from.getFullYear(), from.getMonth(), from.getDate())) return false;
+        if (to && t > new Date(to.getFullYear(), to.getMonth(), to.getDate(), 23,59,59,999)) return false;
+
+        return true;
+      });
+
+      // sort
+      filtered.sort((a,b) => {
+        if (sort === 'date-desc') return new Date(b.createdAt||b.date) - new Date(a.createdAt||a.date);
+        if (sort === 'date-asc')  return new Date(a.createdAt||a.date) - new Date(b.createdAt||b.date);
+        if (sort === 'total-desc') return (b.total||0) - (a.total||0);
+        if (sort === 'total-asc')  return (a.total||0) - (b.total||0);
+        return 0;
+      });
+
+      // pagination reset
+      page = 1;
+      render();
+      renderSummary();
+    }
+
+    function renderSummary() {
+      const count = filtered.length;
+      const sumTotal = filtered.reduce((s,o) => s + (o.total||0), 0);
+      const sumDiscount = filtered.reduce((s,o) => s + (o.discount||0), 0);
+      $('#sumCount').textContent = count;
+      $('#sumTotal').textContent = fmtNZD(sumTotal);
+      $('#sumDiscount').textContent = fmtNZD(sumDiscount);
+      $('#sumAvg').textContent = count ? fmtNZD(sumTotal / count) : '—';
+    }
+
+    function render() {
+      const perPage = Number($('#perPage').value);
+      localStorage.setItem('perPage', perPage);
+
+      const start = (page - 1) * perPage;
+      const slice = filtered.slice(start, start + perPage);
+
+      $('#tbody').innerHTML = slice.map(rowHtml).join('');
+      $('#empty').classList.toggle('hidden', slice.length !== 0);
+
+      // pager
+      const pages = Math.max(1, Math.ceil(filtered.length / perPage));
+      $('#prev').disabled = page <= 1;
+      $('#next').disabled = page >= pages;
+      $('#pageInfo').textContent = `Page ${page} / ${pages}`;
+
+      // expanders
+      $$('.expander').forEach(btn => {
+        btn.onclick = () => {
+          const id = btn.dataset.id;
+          document.getElementById('items-' + id).classList.toggle('open');
+        };
+      });
+    }
+
+    function rowHtml(o) {
+      const id = o.id;
+      const date = fmtDate(o.createdAt || o.date);
+      const coupon =
+        o.couponCode
+          ? `<span class="chip ${o.couponType || ''}">${o.couponCode}</span>`
+          : '<span class="muted">—</span>';
+
+      const items = (o.items || []).map(i =>
+        `<div class="li">
+           <span class="nm">${escapeHtml(i.name)}</span>
+           <span class="qt">×${i.qty}</span>
+           <span class="pr">${fmtNZD(i.price)}</span>
+         </div>`
+      ).join('');
+
+      return `
+        <tr>
+          <td>
+            <div class="order-id">#${escapeHtml(id)}</div>
+            <div class="dt">${date}</div>
+          </td>
+          <td>
+            <button class="expander" data-id="${id}" aria-label="toggle">▸</button>
+            <div id="items-${id}" class="items">
+              ${items}
+              ${o.note ? `<div class="note">Note: ${escapeHtml(o.note)}</div>` : ''}
+            </div>
+          </td>
+          <td class="num">${fmtNZD(o.subtotal)}</td>
+          <td>${coupon}</td>
+          <td class="num neg">-${fmtNZD(o.discount)}</td>
+          <td class="num bold">${fmtNZD(o.total)}</td>
+          <td>${date}</td>
+        </tr>
+      `;
+    }
+
+    function escapeHtml(s='') {
+      return String(s)
+        .replace(/&/g,'&amp;')
+        .replace(/</g,'&lt;')
+        .replace(/>/g,'&gt;')
+        .replace(/"/g,'&quot;')
+        .replace(/'/g,'&#39;');
+    }
+
+    // Export CSV
+    function exportCSV() {
+      const rows = [
+        ['id','userId','subtotal','discount','total','couponCode','couponType','couponValue','note','createdAt','items'],
+        ...filtered.map(o => ([
+          o.id,
+          o.userId || '',
+          o.subtotal || 0,
+          o.discount || 0,
+          o.total || 0,
+          o.couponCode || '',
+          o.couponType || '',
+          o.couponValue || '',
+          (o.note || '').replace(/\n/g,' '),
+          o.createdAt || o.date || '',
+          (o.items||[]).map(i => `${i.name} x${i.qty}`).join(' | ')
+        ]))
+      ];
+      const csv = rows.map(r => r.map(cell => `"${String(cell).replace(/"/g,'""')}"`).join(',')).join('\n');
+      const blob = new Blob([csv], {type:'text/csv;charset=utf-8;'});
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `orders_${Date.now()}.csv`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+    }
+
+    // Events
+    $('#applyBtn').onclick = apply;
+    $('#clearBtn').onclick = () => {
+      $('#q').value = ''; $('#from').value=''; $('#to').value=''; $('#user').value='';
+      apply();
+    };
+    $('#reloadBtn').onclick = load;
+    $('#exportBtn').onclick = exportCSV;
+    $('#sort').onchange = () => { localStorage.setItem('sort', $('#sort').value); apply(); };
+    $('#perPage').onchange = () => { apply(); };
+    $('#prev').onclick = () => { page--; render(); };
+    $('#next').onclick = () => { page++; render(); };
+
+    // First load
+    load();
+</script>
+</body>
+</html>
