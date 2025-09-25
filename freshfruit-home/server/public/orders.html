@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Orders Admin</title>
-    <!-- Tailwind CDN（方便快速美化；生产环境你也可以换成本地编译的CSS） -->
+    <!-- Tailwind CDN（开发方便；生产可改用自己构建的 CSS） -->
     <script src="https://cdn.tailwindcss.com"></script>
 </head>
 <body class="bg-gray-50 text-gray-900">
@@ -73,16 +73,21 @@
 <template id="card-tpl">
     <article class="bg-white shadow rounded-lg p-4">
         <div class="flex flex-wrap gap-2 items-center justify-between">
-            <h2 class="font-semibold">
-                <span class="text-gray-500">Order</span>
-                <span class="font-mono ml-1" data-id></span>
-            </h2>
+            <div class="flex items-center gap-3">
+                <h2 class="font-semibold">
+                    <span class="text-gray-500">Order</span>
+                    <span class="font-mono ml-1" data-id></span>
+                </h2>
+                <!-- status badge -->
+                <span data-badge class="text-xs px-2 py-0.5 rounded-full"></span>
+            </div>
             <div class="text-sm text-gray-500" data-date></div>
         </div>
 
         <div class="mt-3 grid md:grid-cols-3 gap-3">
             <div class="md:col-span-2">
                 <ul class="text-sm space-y-1" data-items></ul>
+                <p class="text-sm text-gray-500 mt-2" data-note></p>
             </div>
             <div class="space-y-1">
                 <div class="flex justify-between">
@@ -100,6 +105,19 @@
                 <div class="pt-2">
                     <span class="text-xs px-2 py-1 rounded bg-slate-100 text-slate-700" data-coupon></span>
                 </div>
+
+                <!-- actions -->
+                <div class="mt-3 flex items-center gap-2">
+                    <select data-status class="border rounded-lg px-2 py-1 text-sm">
+                        <option value="pending">pending</option>
+                        <option value="shipped">shipped</option>
+                        <option value="completed">completed</option>
+                        <option value="cancelled">cancelled</option>
+                    </select>
+                    <button data-del class="text-sm bg-red-600 hover:bg-red-700 text-white px-3 py-1 rounded">
+                        Delete
+                    </button>
+                </div>
             </div>
         </div>
     </article>
@@ -108,7 +126,8 @@
 <script>
     const $ = (sel, root=document) => root.querySelector(sel);
     const $$ = (sel, root=document) => Array.from(root.querySelectorAll(sel));
-    const API = location.origin.includes(':4000') ? '' : 'http://localhost:4000'; // 允许直接打开文件或走同域
+    // 允许直接以 http://localhost:4000/admin/orders 访问（同源），或从前端端口打开跨源访问
+    const API = location.origin.includes(':4000') ? '' : 'http://localhost:4000';
     $('#api-base').textContent = API + '/orders';
 
     let ALL = [];
@@ -117,8 +136,17 @@
     const within = (iso, from, to) => {
       const t = new Date(iso).setHours(0,0,0,0);
       if (from) { const f = new Date(from).setHours(0,0,0,0); if (t < f) return false; }
-      if (to) { const e = new Date(to).setHours(0,0,0,0); if (t > e) return false; }
+      if (to)   { const e = new Date(to).setHours(0,0,0,0); if (t > e) return false; }
       return true;
+    };
+
+    const statusBadge = (status) => {
+      switch ((status||'pending').toLowerCase()) {
+        case 'shipped':   return { text:'shipped',   cls:'bg-blue-100 text-blue-700' };
+        case 'completed': return { text:'completed', cls:'bg-emerald-100 text-emerald-700' };
+        case 'cancelled': return { text:'cancelled', cls:'bg-rose-100 text-rose-700' };
+        default:          return { text:'pending',   cls:'bg-amber-100 text-amber-700' };
+      }
     };
 
     async function fetchOrders() {
@@ -132,16 +160,46 @@
       render();
     }
 
+    async function updateStatus(id, status) {
+      try {
+        const res = await fetch(API + '/orders/' + encodeURIComponent(id), {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status })
+        });
+        if (!res.ok) throw new Error('Update failed');
+        // 本地也更新一下
+        const idx = ALL.findIndex(o => o.id === id);
+        if (idx >= 0) ALL[idx].status = status;
+        render();
+      } catch (e) {
+        alert('Failed to update status');
+      }
+    }
+
+    async function deleteOrder(id) {
+      if (!confirm('Delete this order?')) return;
+      try {
+        const res = await fetch(API + '/orders/' + encodeURIComponent(id), { method:'DELETE' });
+        if (!res.ok) throw new Error('Delete failed');
+        ALL = ALL.filter(o => o.id !== id);
+        render();
+      } catch (e) {
+        alert('Failed to delete');
+      }
+    }
+
     function render() {
       const q = $('#q').value.trim().toLowerCase();
       const from = $('#from').value;
       const to   = $('#to').value;
 
       const filtered = ALL.filter(o => {
-        if (!within(o.createdAt || o.date || o.created_at, from, to)) return false;
+        const iso = o.createdAt || o.date || o.created_at || o.created_at_iso;
+        if (iso && !within(iso, from, to)) return false;
         if (!q) return true;
         const hay = [
-          o.id, o.userId, o.couponCode,
+          o.id, o.userId, o.couponCode, o.status,
           ...(o.items||[]).map(it => it.name)
         ].join(' ').toLowerCase();
         return hay.includes(q);
@@ -157,10 +215,18 @@
       list.innerHTML = '';
       filtered.forEach(o => {
         const tpl = $('#card-tpl').content.cloneNode(true);
+
         $('[data-id]', tpl).textContent = '#' + o.id;
         const d = o.createdAt || o.date;
         $('[data-date]', tpl).textContent = d ? new Date(d).toLocaleString() : '-';
 
+        // badge
+        const b = statusBadge(o.status);
+        const badge = $('[data-badge]', tpl);
+        badge.textContent = b.text;
+        badge.className = `text-xs px-2 py-0.5 rounded-full ${b.cls}`;
+
+        // items
         const ul = $('[data-items]', tpl);
         (o.items||[]).forEach(it => {
           const li = document.createElement('li');
@@ -168,10 +234,15 @@
           ul.appendChild(li);
         });
 
+        // note
+        if (o.note) $('[data-note]', tpl).textContent = 'Note: ' + o.note;
+
+        // numbers
         $('[data-subtotal]', tpl).textContent = fmtMoney(o.subtotal);
         $('[data-discount]', tpl).textContent = '-' + fmtMoney(o.discount || 0);
         $('[data-total]', tpl).textContent = fmtMoney(o.total);
 
+        // coupon
         const coup = $('[data-coupon]', tpl);
         if (o.couponCode) {
           coup.textContent = `${o.couponCode} · ${o.couponType ?? ''} ${o.couponValue ?? ''}`;
@@ -179,18 +250,27 @@
           coup.textContent = 'No coupon';
         }
 
+        // actions
+        const sel = $('[data-status]', tpl);
+        sel.value = (o.status || 'pending').toLowerCase();
+        sel.addEventListener('change', () => updateStatus(o.id, sel.value));
+
+        const btnDel = $('[data-del]', tpl);
+        btnDel.addEventListener('click', () => deleteOrder(o.id));
+
         list.appendChild(tpl);
       });
     }
 
     function toCSV(rows) {
-      const header = ['id','userId','createdAt','subtotal','discount','total','couponCode','couponType','couponValue','items'];
-      const esc = v => `"${String(v).replace(/"/g,'""')}"`;
+      const header = ['id','userId','status','createdAt','subtotal','discount','total','couponCode','couponType','couponValue','items'];
+      const esc = v => `"${String(v ?? '').replace(/"/g,'""')}"`;
       const lines = [header.join(',')];
       rows.forEach(o => {
         const items = (o.items||[]).map(i => `${i.name} x${i.qty}`).join(' | ');
         const row = [
-          o.id, o.userId || '', o.createdAt || o.date || '',
+          o.id, o.userId || '', o.status || '',
+          o.createdAt || o.date || '',
           o.subtotal || 0, o.discount || 0, o.total || 0,
           o.couponCode || '', o.couponType || '', o.couponValue ?? '',
           items

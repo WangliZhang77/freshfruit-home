@@ -114,3 +114,30 @@ process.on('SIGINT', async () => {
 app.listen(PORT, () => {
   console.log(`API on http://localhost:${PORT}`);
 });
+app.patch('/orders/:id', async (req, res) => {
+  try {
+    const { status } = req.body;
+    if (!status) return res.status(400).json({ error: 'status is required' });
+
+    const updated = await prisma.order.update({
+      where: { id: String(req.params.id) },
+      data: { status },
+    });
+
+    res.json(updated);
+  } catch (err) {
+    console.error('PATCH /orders/:id error:', err);
+    res.status(500).json({ error: 'Failed to update order status' });
+  }
+});
+app.delete('/orders/:id', async (req, res) => {
+  try {
+    await prisma.order.delete({
+      where: { id: String(req.params.id) },
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('DELETE /orders/:id error:', err);
+    res.status(500).json({ error: 'Failed to delete order' });
+  }
+});
